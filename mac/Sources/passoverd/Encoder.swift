@@ -7,7 +7,12 @@ final class H264Encoder {
     private var session: VTCompressionSession?
     private var size = (w: 0, h: 0)
     private var forceKey = true
-    private let bitrate: Int
+    /// Changing it applies to the running session immediately (VideoToolbox supports live rate changes).
+    var bitrate: Int {
+        didSet {
+            if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber) }
+        }
+    }
     private let onFrame: (Data) -> Void
 
     init(bitrate: Int, onFrame: @escaping (Data) -> Void) {

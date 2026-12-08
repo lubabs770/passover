@@ -94,8 +94,11 @@ final class Remote {
 }
 
 final class Server {
-    let token: String
-    let bitrate: Int
+    var token: String
+    private(set) var bitrate: Int
+    let state = ServerState()
+    private var hidden: Set<CGWindowID> = []  // switched off in the menu-bar UI
+    private var visible: [SCWindow] = []
     private var windows: [CGWindowID: Remote] = [:]
     private var seenOnce: Set<CGWindowID> = []  // new windows wait one poll, so menus and tooltips never reach Sway
     private var controls: [NWConnection] = []
@@ -127,7 +130,8 @@ final class Server {
     // Window discovery: diff the shareable window list once a second.
     @MainActor private func poll() async {
         guard let onScreen = try? await shareableWindows().filter({ $0.isOnScreen }) else { return }
-        let current = withoutUntitledDuplicates(onScreen)
+        visible = withoutUntitledDuplicates(onScreen)
+        let current = visible.filter { !hidden.contains($0.windowID) }
         let ids = Set(current.map(\.windowID))
         for (id, r) in windows where !ids.contains(id) {
             r.capture?.stop()
@@ -146,6 +150,50 @@ final class Server {
             }
         }
         seenOnce = ids.subtracting(windows.keys)
+        publish()
+    }
+
+    // MARK: menu-bar UI
+
+    /// Mirrors server state into the observable model the menu-bar popover renders.
+    func publish() {
+        state.clients = controls.map { "\($0.endpoint)" }
+        state.windows = visible.map { w in
+            WindowRow(id: w.windowID, app: w.owningApplication?.applicationName ?? "?", title: w.title ?? "",
+                      pid: w.owningApplication?.processID ?? 0, hidden: hidden.contains(w.windowID),
+                      live: windows[w.windowID]?.capture != nil)
+        }
+        state.bitrateMbps = Double(bitrate / 1_000_000)
+        state.token = token
+    }
+
+    /// Hiding a window removes it from every connected PC; showing it again brings it back on the next poll.
+    func setHidden(_ id: CGWindowID, _ hide: Bool) {
+        if hide {
+            hidden.insert(id)
+            if let r = windows.removeValue(forKey: id) {
+                r.capture?.stop()
+                for c in r.viewers.conns { c.cancel() }
+                broadcast(["t": "del", "id": Int(id)])
+            }
+        } else {
+            hidden.remove(id)
+            seenOnce.insert(id)  // no need to debounce a window the user just switched on
+        }
+        publish()
+    }
+
+    func setBitrate(mbps: Int) {
+        bitrate = mbps * 1_000_000
+        for r in windows.values { r.capture?.encoder.bitrate = bitrate }
+        Settings.update { $0.bitrate = mbps }
+        publish()
+    }
+
+    /// New token for future connections; PCs already connected stay connected.
+    func regenerateToken() {
+        if let t = try? newToken() { token = t }
+        publish()
     }
 
     private func broadcast(_ msg: [String: Any]) {
@@ -163,7 +211,7 @@ final class Server {
     private func acceptControl(_ c: NWConnection) {
         var authed = false
         c.stateUpdateHandler = { [self] st in
-            if case .cancelled = st { controls.removeAll { $0 === c } }
+            if case .cancelled = st { controls.removeAll { $0 === c }; publish() }
             if case .failed = st { c.cancel() }
         }
         c.start(queue: q)
@@ -178,6 +226,7 @@ final class Server {
                     }
                     authed = true
                     controls.append(c)
+                    publish()
                     plog("client connected: \(c.endpoint)")
                     for r in windows.values { send(c, r.json) }
                     return
