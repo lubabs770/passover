@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+    branches-ignore: [gh-pages]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build passoverd
+        working-directory: mac
+        run: swift build -c release --arch arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: passoverd-macos-arm64
+          path: mac/.build/arm64-apple-macosx/release/passoverd
+
+  client:
+    # Arch container so the binary links against the same ffmpeg/wayland as an Arch + Sway PC.
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install toolchain and libraries
+        run: pacman -Syu --noconfirm --needed base-devel rust clang pkgconf ffmpeg wayland libxkbcommon git
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client
+      - name: Test
+        working-directory: client
+        run: cargo test --locked
+      - name: Build passover
+        working-directory: client
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: passover-linux-x86_64-arch
+          path: client/target/release/passover
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, client]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - run: |
+          mv passoverd-macos-arm64/passoverd passoverd-macos-arm64.bin
+          mv passover-linux-x86_64-arch/passover passover-linux-x86_64-arch.bin
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            passoverd-macos-arm64.bin
+            passover-linux-x86_64-arch.bin

@@ -128,6 +128,7 @@ final class Server {
         let ids = Set(current.map(\.windowID))
         for (id, r) in windows where !ids.contains(id) {
             r.capture?.stop()
+            for c in r.viewers.conns { c.cancel() }  // ends the client's video thread
             windows[id] = nil
             broadcast(["t": "del", "id": Int(id)])
         }
@@ -191,6 +192,12 @@ final class Server {
             if size.width >= 40, size.height >= 40, let ax = axWindow(pid: r.pid, id: r.window.windowID) { axSetSize(ax, size) }
         case "focus":
             raise(r)
+        case "close":
+            var button: CFTypeRef?
+            if let ax = axWindow(pid: r.pid, id: r.window.windowID),
+               AXUIElementCopyAttributeValue(ax, kAXCloseButtonAttribute as CFString, &button) == .success, let button {
+                AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+            }
         case "motion":
             pointer(r, fx: num("x"), fy: num("y"), button: nil, down: false)
         case "button":
@@ -202,7 +209,7 @@ final class Server {
                     wheel1: Int32(-num("dy")), wheel2: Int32(-num("dx")), wheel3: 0)?.post(tap: .cghidEventTap)
         case "key":
             raise(r)
-            key(CGKeyCode(num("code")), down: m["down"] as? Bool ?? false)
+            key(CGKeyCode(num("code")), down: m["down"] as? Bool ?? false, isRepeat: m["repeat"] as? Bool ?? false)
         default: break
         }
     }
@@ -256,7 +263,7 @@ final class Server {
         e.post(tap: .cghidEventTap)
     }
 
-    private func key(_ code: CGKeyCode, down: Bool) {
+    private func key(_ code: CGKeyCode, down: Bool, isRepeat: Bool) {
         let modifier: CGEventFlags? = switch code {
         case 0x37, 0x36: .maskCommand
         case 0x38, 0x3C: .maskShift
@@ -275,6 +282,7 @@ final class Server {
         }
         guard let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return }
         e.flags = flags
+        if isRepeat { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         e.post(tap: .cghidEventTap)
     }
 
