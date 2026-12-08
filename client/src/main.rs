@@ -1,8 +1,10 @@
 //! passover: shows each macOS window streamed by `passoverd` as its own Wayland toplevel,
 //! so Sway tiles Mac apps like native ones. Keyboard and pointer input go back to the Mac.
 
+mod config;
 mod groups;
 mod keymap;
+mod tui;
 
 use std::{
     collections::HashSet,
@@ -56,7 +58,8 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewporter::WpViewporter,
 };
 
-const USAGE: &str = "usage: passover <mac-host> [--only @group,App] [--except @group,App] [--scale 1|1.5|2] [--control-port 7420] [--video-port 7421]
+const USAGE: &str = "usage: passover [mac-host] [--only @group,App] [--except @group,App] [--scale 1|1.5|2] [--control-port 7420] [--video-port 7421]
+       passover setup         settings editor (saves ~/.config/passover/config.toml)
        passover --groups      list app groups (@dev, @browsers, @chat, ...)
 token: $PASSOVER_TOKEN, or the first line of ~/.config/passover/token (copy it from the Mac)";
 
@@ -70,14 +73,29 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = std::env::args().skip(1);
-    let (mut only, mut except) = (vec![], vec![]);
-    let mut args = Args { host: String::new(), filter: groups::Filter::new(&[], &[])?, scale: 1.0, control_port: 7420, video_port: 7421, token: String::new() };
+    let cfg = config::load()?;
+    let mut a = std::env::args().skip(1).peekable();
+    if a.peek().map(String::as_str) == Some("setup") {
+        tui::run(cfg).map_err(|e| format!("setup: {e}"))?;
+        std::process::exit(0);
+    }
+    // CLI lists replace the config's lists rather than adding to them.
+    let (mut only, mut except): (Option<Vec<String>>, Option<Vec<String>>) = (None, None);
+    let mut args = Args {
+        host: cfg.host.clone(),
+        filter: groups::Filter::new(&[], &[])?,
+        scale: cfg.scale,
+        control_port: cfg.control_port,
+        video_port: cfg.video_port,
+        token: cfg.token.clone(),
+    };
+    let mut host_given = false;
     while let Some(s) = a.next() {
         let mut val = || a.next().ok_or(format!("{s} needs a value"));
+        let list = |v: String| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
         match s.as_str() {
-            "--only" => only.extend(val()?.split(',').map(|x| x.trim().to_string())),
-            "--except" => except.extend(val()?.split(',').map(|x| x.trim().to_string())),
+            "--only" => only.get_or_insert_with(Vec::new).extend(list(val()?)),
+            "--except" => except.get_or_insert_with(Vec::new).extend(list(val()?)),
             "--groups" => {
                 groups::print();
                 std::process::exit(0);
@@ -86,19 +104,23 @@ fn parse_args() -> Result<Args, String> {
             "--control-port" => args.control_port = val()?.parse().map_err(|_| "bad --control-port")?,
             "--video-port" => args.video_port = val()?.parse().map_err(|_| "bad --video-port")?,
             "-h" | "--help" => return Err(String::new()),
-            _ if args.host.is_empty() && !s.starts_with('-') => args.host = s,
+            _ if !host_given && !s.starts_with('-') => {
+                args.host = s;
+                host_given = true;
+            }
             _ => return Err(format!("unknown argument {s}")),
         }
     }
     if args.host.is_empty() {
-        return Err(String::new());
+        return Err("no Mac host: run `passover setup` once, or pass it: passover <mac-host>".into());
     }
-    args.filter = groups::Filter::new(&only, &except)?;
-    args.token = std::env::var("PASSOVER_TOKEN").ok().filter(|t| !t.is_empty()).or_else(|| {
-        let home = std::env::var("HOME").ok()?;
-        let t = std::fs::read_to_string(format!("{home}/.config/passover/token")).ok()?;
-        Some(t.lines().next()?.trim().to_string())
-    }).ok_or("no token: set PASSOVER_TOKEN or write it to ~/.config/passover/token")?;
+    args.filter = groups::Filter::new(&only.unwrap_or(cfg.only), &except.unwrap_or(cfg.except))?;
+    if let Some(t) = std::env::var("PASSOVER_TOKEN").ok().filter(|t| !t.is_empty()) {
+        args.token = t;
+    }
+    if args.token.is_empty() {
+        return Err("no token: run `passover setup`, or set PASSOVER_TOKEN".into());
+    }
     Ok(args)
 }
 

@@ -6,6 +6,8 @@ import ScreenCaptureKit
 
 let usage = """
 usage:
+  passoverd
+        menu-bar app: serves like `serve`, with settings, windows and token in the menu bar
   passoverd serve [--control-port 7420] [--video-port 7421] [--bitrate 15]
         run the daemon the Linux client (passover) connects to; prints the auth token
   passoverd list
@@ -27,20 +29,26 @@ func describe(_ w: SCWindow) -> String {
 }
 
 /// Shared secret the client must present. Kept in ~/.config/passover/token (mode 600) so it survives restarts.
+let tokenFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/passover/token")
+
 func loadToken() throws -> String {
     if let env = ProcessInfo.processInfo.environment["PASSOVER_TOKEN"], !env.isEmpty { return env }
-    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/passover")
-    let file = dir.appendingPathComponent("token")
-    if let t = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+    if let t = try? String(contentsOf: tokenFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
         return t
     }
+    return try newToken()
+}
+
+/// Generates a fresh token and stores it in ~/.config/passover/token (mode 600).
+func newToken() throws -> String {
     var bytes = [UInt8](repeating: 0, count: 24)
     guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
         throw NSError(domain: "passover", code: 3, userInfo: [NSLocalizedDescriptionKey: "no randomness for token"])
     }
     let t = bytes.map { String(format: "%02x", $0) }.joined()
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    FileManager.default.createFile(atPath: file.path, contents: Data((t + "\n").utf8), attributes: [.posixPermissions: 0o600])
+    try FileManager.default.createDirectory(at: tokenFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: tokenFile)
+    FileManager.default.createFile(atPath: tokenFile.path, contents: Data((t + "\n").utf8), attributes: [.posixPermissions: 0o600])
     return t
 }
 
@@ -59,8 +67,9 @@ func pick(_ query: String) async throws -> SCWindow {
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 
-let cmd = CommandLine.arguments.dropFirst().first ?? ""
-let bitrate = (Int(arg("--bitrate", "15")) ?? 15) * 1_000_000
+let cmd = CommandLine.arguments.dropFirst().first ?? "app"
+let settings = Settings.load()
+let bitrate = (Int(arg("--bitrate", "")) ?? settings.bitrate ?? 15) * 1_000_000
 var keepAlive: [AnyObject] = []
 
 Task {
@@ -70,17 +79,28 @@ Task {
             for w in try await shareableWindows() { print(describe(w)) }
             exit(0)
 
-        case "serve":
+        case "serve", "app":
             if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) {
                 plog("warning: no Accessibility permission yet; input and resize will not work until it is granted")
             }
             _ = try await shareableWindows()  // fail fast (and trigger the prompt) if Screen Recording is missing
             let token = try loadToken()
             let server = Server(token: token, bitrate: bitrate)
-            try server.start(controlPort: UInt16(arg("--control-port", "7420")) ?? 7420,
-                             videoPort: UInt16(arg("--video-port", "7421")) ?? 7421)
+            let ports = (control: UInt16(arg("--control-port", "")) ?? UInt16(settings.control_port ?? 7420),
+                         video: UInt16(arg("--video-port", "")) ?? UInt16(settings.video_port ?? 7421))
+            try server.start(controlPort: ports.control, videoPort: ports.video)
+            server.state.ports = (Int(ports.control), Int(ports.video))
             print("token: \(token)")
             keepAlive = [server]
+            if cmd == "app" {
+                let bar = await MainActor.run {
+                    app.setActivationPolicy(.accessory)  // menu-bar only: no Dock icon
+                    let bar = StatusBar(server: server)
+                    if ProcessInfo.processInfo.environment["PASSOVER_OPEN_POPOVER"] != nil { bar.openSoon() }
+                    return bar
+                }
+                keepAlive.append(bar)
+            }
 
         case "stream":
             guard CommandLine.arguments.count > 2 else { print(usage); exit(2) }
@@ -113,7 +133,7 @@ Task {
 
         default:
             print(usage)
-            exit(cmd.isEmpty || cmd == "-h" || cmd == "--help" ? 0 : 2)
+            exit(cmd == "-h" || cmd == "--help" ? 0 : 2)
         }
     } catch {
         plog("error: \(error.localizedDescription)")
