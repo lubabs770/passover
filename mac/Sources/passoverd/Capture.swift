@@ -27,7 +27,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
-        self.stream = stream
+        await MainActor.run { self.stream = stream }  // stop() runs on main
     }
 
     func stop() {
@@ -60,6 +60,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        if ProcessInfo.processInfo.environment["PASSOVER_DEBUG"] != nil {
+            let i = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
+            plog("frame status=\(String(describing: i?[.status])) rect=\(String(describing: i?[.contentRect])) cs=\(String(describing: i?[.contentScale])) sf=\(String(describing: i?[.scaleFactor])) img=\(CMSampleBufferGetImageBuffer(sample).map { "\(CVPixelBufferGetWidth($0))x\(CVPixelBufferGetHeight($0))" } ?? "nil")")
+        }
         guard type == .screen, sample.isValid,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
