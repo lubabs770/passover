@@ -1,6 +1,7 @@
 //! passover: shows each macOS window streamed by `passoverd` as its own Wayland toplevel,
 //! so Sway tiles Mac apps like native ones. Keyboard and pointer input go back to the Mac.
 
+mod groups;
 mod keymap;
 
 use std::{
@@ -55,12 +56,13 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewporter::WpViewporter,
 };
 
-const USAGE: &str = "usage: passover <mac-host> [--only App1,App2] [--scale 1|2] [--control-port 7420] [--video-port 7421]
+const USAGE: &str = "usage: passover <mac-host> [--only @group,App] [--except @group,App] [--scale 1|1.5|2] [--control-port 7420] [--video-port 7421]
+       passover --groups      list app groups (@dev, @browsers, @chat, ...)
 token: $PASSOVER_TOKEN, or the first line of ~/.config/passover/token (copy it from the Mac)";
 
 struct Args {
     host: String,
-    only: Vec<String>,
+    filter: groups::Filter,
     scale: f64,
     control_port: u16,
     video_port: u16,
@@ -69,11 +71,17 @@ struct Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut a = std::env::args().skip(1);
-    let mut args = Args { host: String::new(), only: vec![], scale: 1.0, control_port: 7420, video_port: 7421, token: String::new() };
+    let (mut only, mut except) = (vec![], vec![]);
+    let mut args = Args { host: String::new(), filter: groups::Filter::new(&[], &[])?, scale: 1.0, control_port: 7420, video_port: 7421, token: String::new() };
     while let Some(s) = a.next() {
         let mut val = || a.next().ok_or(format!("{s} needs a value"));
         match s.as_str() {
-            "--only" => args.only = val()?.split(',').map(|x| x.trim().to_lowercase()).collect(),
+            "--only" => only.extend(val()?.split(',').map(|x| x.trim().to_string())),
+            "--except" => except.extend(val()?.split(',').map(|x| x.trim().to_string())),
+            "--groups" => {
+                groups::print();
+                std::process::exit(0);
+            }
             "--scale" => args.scale = val()?.parse().map_err(|_| "bad --scale")?,
             "--control-port" => args.control_port = val()?.parse().map_err(|_| "bad --control-port")?,
             "--video-port" => args.video_port = val()?.parse().map_err(|_| "bad --video-port")?,
@@ -85,6 +93,7 @@ fn parse_args() -> Result<Args, String> {
     if args.host.is_empty() {
         return Err(String::new());
     }
+    args.filter = groups::Filter::new(&only, &except)?;
     args.token = std::env::var("PASSOVER_TOKEN").ok().filter(|t| !t.is_empty()).or_else(|| {
         let home = std::env::var("HOME").ok()?;
         let t = std::fs::read_to_string(format!("{home}/.config/passover/token")).ok()?;
@@ -286,7 +295,7 @@ impl State {
         match v["t"].as_str().unwrap_or("") {
             "add" => {
                 let app = v["app"].as_str().unwrap_or("?").to_string();
-                if !self.args.only.is_empty() && !self.args.only.contains(&app.to_lowercase()) {
+                if !self.args.filter.wants(&app) {
                     return;
                 }
                 if self.wins.iter().any(|w| w.id == id) {

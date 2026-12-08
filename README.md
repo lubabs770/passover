@@ -56,12 +56,25 @@ Also check hardware decode on the PC: `vainfo | grep -i h264` should list `VAPro
 ```sh
 mac$ passoverd serve                      # prints the token, saves it to ~/.config/passover/token
 pc$  mkdir -p ~/.config/passover && echo TOKEN > ~/.config/passover/token
-pc$  passover MAC_HOST                    # every on-screen Mac window
-pc$  passover MAC_HOST --only Safari,Notes --scale 2
+pc$  passover MAC_HOST                    # every on-screen Mac app (minus macOS chrome)
+pc$  passover MAC_HOST --only @dev,@browsers,Slack --scale 1.5
+pc$  passover MAC_HOST --except @chat,@media
 ```
 
-- `--only`: comma-separated Mac app names, case-insensitive.
-- `--scale 2`: stream at Retina resolution. Sharper on HiDPI outputs, about 4x the pixels.
+- `--only` / `--except`: comma-separated Mac app names (case-insensitive, `Adobe*` matches a prefix)
+  and groups. `passover --groups` lists them:
+
+  | Group | Apps (examples) |
+  |---|---|
+  | `@browsers` | Safari, Firefox, Chrome, Arc, Brave, Edge, Zen, Orion |
+  | `@dev` | Zed, VS Code, Cursor, Xcode, JetBrains IDEs, Ghostty, iTerm2, Terminal, WezTerm, Docker, TablePlus |
+  | `@chat` | Slack, Discord, Messages, WhatsApp, Telegram, Signal, Teams, Zoom, Mail |
+  | `@office` | Notes, Pages, Numbers, Keynote, Word, Excel, Notion, Obsidian, Linear, Calendar, Preview |
+  | `@design` | Figma, Sketch, Pixelmator Pro, Affinity\*, Adobe\*, Blender, Final Cut Pro, Logic Pro |
+  | `@media` | Music, Spotify, TV, IINA, VLC, QuickTime Player |
+  | `@system` | Dock, Control Center, Notification Center and other macOS chrome, hidden unless you name it |
+
+- `--scale`: set it to your Sway output's scale (`swaymsg -t get_outputs`) for pixel-exact text.
 - `PASSOVER_TOKEN` in the environment overrides the token file on either side.
 - `passoverd serve --bitrate 15` sets Mbps per active window (default 15).
 
@@ -69,7 +82,7 @@ Sway sees each window with `app_id` = the Mac app name and `title` = the Mac win
 
 ```
 for_window [app_id="Safari"] move to workspace 2
-bindsym $mod+b exec passover my-mac.local --only Safari
+bindsym $mod+b exec passover my-mac.local --only @browsers
 ```
 
 Closing a Sway window (`$mod+Shift+q`) presses the Mac window's close button.
@@ -110,7 +123,7 @@ Keep the Mac awake, e.g. with `caffeinate -d`.
 ## Known limits
 
 - Windows on other Spaces and minimized windows can't be captured. Keep streamed windows on one Space.
-- H.264 4:2:0 softens colored text a little. Use a higher bitrate, or `--scale 2`.
+- H.264 4:2:0 softens colored text a little. Use a higher bitrate, or a `--scale` that matches your output.
 - The token keeps strangers out, but the traffic is not encrypted. Use Tailscale or WireGuard off a trusted LAN.
 - Apps with fixed or minimum sizes may refuse a resize. The stream is then scaled to fit the tile.
 - Not yet: clipboard, drag and drop, IME, audio, cursor shapes, popup/menu windows as `xdg_popup`.
