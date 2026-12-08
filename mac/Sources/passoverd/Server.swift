@@ -97,6 +97,7 @@ final class Server {
     let token: String
     let bitrate: Int
     private var windows: [CGWindowID: Remote] = [:]
+    private var seenOnce: Set<CGWindowID> = []  // new windows wait one poll, so menus and tooltips never reach Sway
     private var controls: [NWConnection] = []
     private let q = DispatchQueue.main  // all server state lives on main
     private var front: CGWindowID = 0
@@ -137,12 +138,13 @@ final class Server {
             if let r = windows[w.windowID] {
                 let t = w.title ?? ""
                 if t != r.title { r.title = t; broadcast(["t": "title", "id": Int(w.windowID), "title": t]) }
-            } else {
+            } else if seenOnce.contains(w.windowID) {
                 let r = Remote(w)
                 windows[w.windowID] = r
                 broadcast(r.json)
             }
         }
+        seenOnce = ids.subtracting(windows.keys)
     }
 
     private func broadcast(_ msg: [String: Any]) {
