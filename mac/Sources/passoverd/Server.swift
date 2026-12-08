@@ -102,7 +102,8 @@ final class Server {
     private var front: CGWindowID = 0
     private var buttons = 0  // bitmask of held mouse buttons
     private var flags = CGEventFlags()
-    private var lastClick = (time: 0.0, point: CGPoint.zero, count: 0)
+    private var lastClick = (time: 0.0, point: CGPoint.zero, count: 0, button: -1)
+    private var scrollRest = (x: 0.0, y: 0.0)  // sub-pixel scroll carried to the next event
 
     init(token: String, bitrate: Int) { self.token = token; self.bitrate = bitrate }
 
@@ -204,9 +205,15 @@ final class Server {
             pointer(r, fx: num("x"), fy: num("y"), button: Int(num("button")), down: m["down"] as? Bool ?? false)
         case "scroll":
             raise(r)
-            // Wayland: positive = content moves up (scroll down). macOS pixel wheel: positive = scroll up.
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                    wheel1: Int32(-num("dy")), wheel2: Int32(-num("dx")), wheel3: 0)?.post(tap: .cghidEventTap)
+            // Wayland: positive = scroll down. macOS pixel wheel: positive = scroll up.
+            // Touchpads send fractions; carry the remainder so slow scrolls still move.
+            scrollRest.x -= num("dx"); scrollRest.y -= num("dy")
+            let dx = Int32(scrollRest.x.rounded(.towardZero)), dy = Int32(scrollRest.y.rounded(.towardZero))
+            scrollRest.x -= Double(dx); scrollRest.y -= Double(dy)
+            if dx != 0 || dy != 0 {
+                CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                        wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
+            }
         case "key":
             raise(r)
             key(CGKeyCode(num("code")), down: m["down"] as? Bool ?? false, isRepeat: m["repeat"] as? Bool ?? false)
@@ -254,8 +261,9 @@ final class Server {
             // Synthetic events carry no click count; compute it so double/triple click work.
             if down {
                 let now = ProcessInfo.processInfo.systemUptime
-                let near = abs(p.x - lastClick.point.x) < 5 && abs(p.y - lastClick.point.y) < 5
-                lastClick = (now, p, near && now - lastClick.time < NSEvent.doubleClickInterval ? lastClick.count + 1 : 1)
+                let again = button == lastClick.button && abs(p.x - lastClick.point.x) < 5 && abs(p.y - lastClick.point.y) < 5
+                    && now - lastClick.time < NSEvent.doubleClickInterval
+                lastClick = (now, p, again ? lastClick.count + 1 : 1, button ?? -1)
             }
             e.setIntegerValueField(.mouseEventClickState, value: Int64(lastClick.count))
         }
@@ -290,6 +298,15 @@ final class Server {
 
     /// Handshake line: "<token> <window-id> <scale>\n", then raw Annex-B H.264 until either side closes.
     private func acceptVideo(_ c: NWConnection) {
+        var remote: Remote?  // set once the handshake names a window
+        c.stateUpdateHandler = { st in
+            switch st {
+            case .failed: c.cancel()
+            case .cancelled:
+                if let r = remote, r.viewers.remove(c) == 0 { r.capture?.stop(); r.capture = nil }
+            default: break
+            }
+        }
         c.start(queue: q)
         var handled = false
         readLines(c) { [self] line in
@@ -303,15 +320,7 @@ final class Server {
                     return
                 }
                 let scale = parts.count > 2 ? Double(parts[2]) ?? 1 : 1
-                c.stateUpdateHandler = { [self] st in
-                    switch st {
-                    case .cancelled, .failed:
-                        q.async { [self] in
-                            if r.viewers.remove(c) == 0 { r.capture?.stop(); r.capture = nil }
-                        }
-                    default: break
-                    }
-                }
+                remote = r
                 r.viewers.add(c)
                 if let cap = r.capture {
                     cap.keyframeNow()

@@ -332,7 +332,23 @@ impl State {
 
     fn draw(&mut self, i: usize) {
         let win = &mut self.wins[i];
-        let (Some(f), true) = (&win.last, win.configured) else { return };
+        if !win.configured {
+            return;
+        }
+        let Some(f) = &win.last else {
+            // No frame yet: map now with a 1x1 dark pixel stretched to the tile, so Sway tiles it immediately.
+            if let Ok((buffer, px)) = self.pool.create_buffer(1, 1, 4, wl_shm::Format::Xrgb8888) {
+                px.copy_from_slice(&[0x17, 0x19, 0x14, 0xFF]);
+                let surface = win.window.wl_surface();
+                win.viewport.set_destination(win.size.0 as i32, win.size.1 as i32);
+                surface.damage_buffer(0, 0, 1, 1);
+                if buffer.attach_to(surface).is_ok() {
+                    surface.commit();
+                }
+                win.buffer = Some(buffer);
+            }
+            return;
+        };
         let (buffer, canvas) = match self.pool.create_buffer(f.w as i32, f.h as i32, f.w as i32 * 4, wl_shm::Format::Xrgb8888) {
             Ok(b) => b,
             Err(e) => return eprintln!("passover: shm buffer: {e}"),
