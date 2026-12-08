@@ -1,0 +1,97 @@
+import CoreMedia
+import ScreenCaptureKit
+
+/// Captures one macOS window with ScreenCaptureKit and feeds NV12 frames to an H264Encoder.
+/// Follows live resizes: when the window's content size changes the stream is reconfigured
+/// and the encoder rebuilds itself at the new size.
+final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    let window: SCWindow
+    let encoder: H264Encoder
+    let scale: CGFloat
+    var onStop: (() -> Void)?
+    private var stream: SCStream?
+    private var lastBuffer: CVPixelBuffer?
+    private var lastPTS = CMTime.zero
+    private var configured = CGSize.zero
+    private let queue = DispatchQueue(label: "passover.capture")
+
+    init(window: SCWindow, scale: CGFloat, encoder: H264Encoder) {
+        self.window = window
+        self.scale = scale
+        self.encoder = encoder
+    }
+
+    func start() async throws {
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = makeConfig(for: window.frame.size)
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        try await stream.startCapture()
+        self.stream = stream
+    }
+
+    func stop() {
+        stream?.stopCapture { _ in }
+        stream = nil
+    }
+
+    /// New viewer: re-encode the last frame as a keyframe so it sees a picture immediately,
+    /// even if the window is idle and ScreenCaptureKit is sending no new frames.
+    func keyframeNow() {
+        queue.async { [self] in
+            encoder.requestKeyframe()
+            if let lastBuffer { encoder.encode(lastBuffer, pts: lastPTS) }
+        }
+    }
+
+    private func makeConfig(for points: CGSize) -> SCStreamConfiguration {
+        let c = SCStreamConfiguration()
+        // H.264 wants even dimensions.
+        c.width = max(2, Int(points.width * scale) & ~1)
+        c.height = max(2, Int(points.height * scale) & ~1)
+        c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        c.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        c.queueDepth = 3
+        c.showsCursor = false  // the PC draws its own pointer
+        c.scalesToFit = true
+        configured = points
+        return c
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sample.isValid,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
+              let pb = CMSampleBufferGetImageBuffer(sample) else { return }
+
+        // contentRect is in points relative to the configured output; if the window grew or shrank, follow it.
+        // contentScale = output size / window size, so contentRect / contentScale is the window's real size.
+        if let rectDict = info[.contentRect], let rect = CGRect(dictionaryRepresentation: rectDict as! CFDictionary),
+           let contentScale = info[.contentScale] as? CGFloat, contentScale > 0 {
+            let points = CGSize(width: rect.width / contentScale, height: rect.height / contentScale)
+            if abs(points.width - configured.width) > 1 || abs(points.height - configured.height) > 1 {
+                stream.updateConfiguration(makeConfig(for: points)) { err in
+                    if let err { plog("updateConfiguration: \(err)") }
+                }
+            }
+        }
+
+        lastBuffer = pb
+        lastPTS = sample.presentationTimeStamp
+        encoder.encode(pb, pts: lastPTS)
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        plog("capture of window \(window.windowID) stopped: \(error.localizedDescription)")
+        onStop?()
+    }
+}
+
+/// On-screen-or-not, normal-layer windows that belong to a real app.
+func shareableWindows() async throws -> [SCWindow] {
+    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+    return content.windows.filter {
+        $0.windowLayer == 0 && $0.owningApplication != nil && $0.frame.width > 40 && $0.frame.height > 40
+    }
+}
