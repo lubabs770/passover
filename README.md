@@ -19,11 +19,12 @@ AX resize/raise/close, CGEvent input ←── tcp :7420 JSON control ───�
 
 | Stage | What | State |
 |---|---|---|
-| 1 | Stream one window, playable in ffplay/mpv (latency go/no-go) | built, verified on the Mac |
-| 2 | Multi-window client, live add/retitle/remove | built, CI-compiled, untested on hardware |
-| 3 | Keyboard + pointer forwarding | built, untested on hardware |
-| 4 | Sway configure → AX resize of the Mac window | built, untested on hardware |
-| 5 | Clipboard, popups/menus, cursor shapes | not started |
+| 1 | Stream one window, playable in ffplay/mpv (latency go/no-go) | works |
+| 2 | Multi-window client, live add/retitle/remove | works (tested on a T480s with Sway) |
+| 3 | Keyboard + pointer forwarding | works |
+| 4 | Sway configure → AX resize of the Mac window | works |
+| 5 | Settings UIs: Mac menu bar, `passover setup` on the PC | works |
+| 6 | Clipboard, popups/menus, cursor shapes | not started |
 
 ## Install
 
@@ -53,13 +54,30 @@ Also check hardware decode on the PC: `vainfo | grep -i h264` should list `VAPro
 
 ## 2. Daily use
 
+**On the Mac**, run `passoverd` with no arguments. A menu-bar icon appears, with a count of
+connected PCs next to it. Its popover shows:
+
+- this Mac's address and ports (click to copy)
+- connected PCs
+- every shareable window, with an on/off switch each: switching one off removes it from the PC right away
+- a stream-quality slider (Mbps per active window, applied live)
+- the token: reveal, copy, or generate a new one
+
+`passoverd serve` is the same server without the menu bar, for running it headless or from a script.
+
+**On the PC**, run `passover setup` once. It's a keyboard-driven settings screen for the Mac host,
+the token, app filters, scale and ports. It shows your Sway output scales and the app groups as you
+edit, and `t` tests the connection (latency, and which Mac apps would show) before you save. After
+that, plain `passover` is all you need.
+
 ```sh
-mac$ passoverd serve                      # prints the token, saves it to ~/.config/passover/token
-pc$  mkdir -p ~/.config/passover && echo TOKEN > ~/.config/passover/token
-pc$  passover MAC_HOST                    # every on-screen Mac app (minus macOS chrome)
-pc$  passover MAC_HOST --only @dev,@browsers,Slack --scale 1.5
-pc$  passover MAC_HOST --except @chat,@media
+pc$  passover setup                       # once: host, token, filters, scale → ~/.config/passover/
+pc$  passover                             # uses the saved settings
+pc$  passover --only @chat --scale 2      # flags override the saved settings for this run
 ```
+
+Settings live in `~/.config/passover/`: `config.toml` on the PC, `config.json` on the Mac, and
+`token` (mode 600) on both. Precedence: command-line flags > `PASSOVER_TOKEN` > config file > defaults.
 
 - `--only` / `--except`: comma-separated Mac app names (case-insensitive, `Adobe*` matches a prefix)
   and groups. `passover --groups` lists them:
@@ -76,7 +94,7 @@ pc$  passover MAC_HOST --except @chat,@media
 
 - `--scale`: set it to your Sway output's scale (`swaymsg -t get_outputs`) for pixel-exact text.
 - `PASSOVER_TOKEN` in the environment overrides the token file on either side.
-- `passoverd serve --bitrate 15` sets Mbps per active window (default 15).
+- `passoverd --bitrate 15` sets Mbps per active window (default 15; the menu-bar slider saves it too).
 
 Sway sees each window with `app_id` = the Mac app name and `title` = the Mac window title:
 
