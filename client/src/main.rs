@@ -266,8 +266,9 @@ impl State {
             }
             Msg::Frame(id) => {
                 if let Some(i) = self.wins.iter().position(|w| w.id == id) {
-                    if let Some(f) = self.wins[i].slot.lock().unwrap().take() {
-                        self.wins[i].last = Some(f);
+                    let newest = self.wins[i].slot.lock().unwrap().take();
+                    if newest.is_some() {
+                        self.wins[i].last = newest;
                     }
                     self.draw(i);
                 }
