@@ -338,7 +338,7 @@ impl State {
         let Some(f) = &win.last else {
             // No frame yet: map now with a 1x1 dark pixel stretched to the tile, so Sway tiles it immediately.
             if let Ok((buffer, px)) = self.pool.create_buffer(1, 1, 4, wl_shm::Format::Xrgb8888) {
-                px.copy_from_slice(&[0x17, 0x19, 0x14, 0xFF]);
+                px[..4].copy_from_slice(&[0x17, 0x19, 0x14, 0xFF]); // the pool may hand back a padded slice
                 let surface = win.window.wl_surface();
                 win.viewport.set_destination(win.size.0 as i32, win.size.1 as i32);
                 surface.damage_buffer(0, 0, 1, 1);
@@ -354,7 +354,8 @@ impl State {
             Err(e) => return eprintln!("passover: shm buffer: {e}"),
         };
         let row = f.w as usize * 4;
-        for (y, dst) in canvas.chunks_exact_mut(row).enumerate() {
+        // The pool can round the slot up; only touch the rows we asked for.
+        for (y, dst) in canvas[..row * f.h as usize].chunks_exact_mut(row).enumerate() {
             dst.copy_from_slice(&f.data[y * f.stride..y * f.stride + row]);
         }
         let surface = win.window.wl_surface();
