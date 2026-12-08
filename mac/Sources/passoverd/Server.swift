@@ -126,7 +126,8 @@ final class Server {
 
     // Window discovery: diff the shareable window list once a second.
     @MainActor private func poll() async {
-        guard let current = try? await shareableWindows().filter({ $0.isOnScreen }) else { return }
+        guard let onScreen = try? await shareableWindows().filter({ $0.isOnScreen }) else { return }
+        let current = withoutUntitledDuplicates(onScreen)
         let ids = Set(current.map(\.windowID))
         for (id, r) in windows where !ids.contains(id) {
             r.capture?.stop()
@@ -340,5 +341,15 @@ final class Server {
                 plog("viewer for window \(id) (\(r.window.owningApplication?.applicationName ?? "?"))")
             }
         }
+    }
+}
+
+/// Some apps keep an untitled window stacked exactly on a titled one (Rex does), which would show up
+/// as a second, identical tile. Drop untitled windows that share an app and frame with a titled window.
+func withoutUntitledDuplicates(_ windows: [SCWindow]) -> [SCWindow] {
+    let titled = windows.filter { !($0.title ?? "").isEmpty }
+    return windows.filter { w in
+        guard (w.title ?? "").isEmpty else { return true }
+        return !titled.contains { $0.owningApplication?.processID == w.owningApplication?.processID && $0.frame == w.frame }
     }
 }
