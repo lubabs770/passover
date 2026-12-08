@@ -238,9 +238,10 @@ token: 3f9c…  <span class="c"># also saved to ~/.config/passover/token</span><
         <h3>On the Sway PC</h3>
 <pre><span class="p">$ </span>vainfo | grep H264     <span class="c"># want VAProfileH264High</span>
 <span class="p">$ </span>export PASSOVER_TOKEN=3f9c…
-<span class="p">$ </span>passover my-mac.local --only Safari,Notes
-<span class="c"># optional: crisper text on a HiDPI output</span>
-<span class="p">$ </span>passover my-mac.local --scale 2</pre>
+<span class="p">$ </span>passover my-mac.local --only @dev,@browsers,Slack
+<span class="p">$ </span>passover my-mac.local --except @chat,@media
+<span class="c"># match your output scale for crisp text</span>
+<span class="p">$ </span>passover my-mac.local --scale 1.5</pre>
       </div>
     </div>
     <div style="height:24px"></div>
@@ -257,7 +258,7 @@ token: 3f9c…  <span class="c"># also saved to ~/.config/passover/token</span><
         <h3>Sway config</h3>
 <pre><span class="c"># Mac apps are ordinary app_ids to Sway</span>
 for_window [app_id="Safari"] move to workspace 2
-bindsym $mod+b exec passover my-mac.local --only Safari
+bindsym $mod+b exec passover my-mac.local --only @browsers
 <span class="c"># Left Alt → ⌘ · Right Alt → ⌥ · Super stays Sway's</span></pre>
       </div>
     </div>
