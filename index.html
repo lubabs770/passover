@@ -230,14 +230,15 @@ footer { padding: 40px 0 60px; border-top: 1px solid var(--line); display: flex;
       <div>
         <h3>On the Mac</h3>
 <pre><span class="c"># grant Screen Recording + Accessibility on first run</span>
-<span class="p">$ </span>cd mac && swift build -c release
-<span class="p">$ </span>.build/release/passoverd serve
-token: 3f9c…  <span class="c"># also saved to ~/.config/passover/token</span></pre>
+<span class="p">$ </span>passoverd
+<span class="c"># menu-bar icon: connected PCs, per-window switches,</span>
+<span class="c"># live bitrate slider, token copy / regenerate</span></pre>
       </div>
       <div>
         <h3>On the Sway PC</h3>
-<pre><span class="p">$ </span>vainfo | grep H264     <span class="c"># want VAProfileH264High</span>
-<span class="p">$ </span>export PASSOVER_TOKEN=3f9c…
+<pre><span class="p">$ </span>passover setup   <span class="c"># host, token, filters, scale; t tests it</span>
+<span class="p">$ </span>passover         <span class="c"># that's it from now on</span>
+<span class="c"># or override per run:</span>
 <span class="p">$ </span>passover my-mac.local --only @dev,@browsers,Slack
 <span class="p">$ </span>passover my-mac.local --except @chat,@media
 <span class="c"># match your output scale for crisp text</span>
@@ -270,11 +271,12 @@ bindsym $mod+b exec passover my-mac.local --only @browsers
       <div><h2>Where it stands.</h2></div>
     </div>
     <ol class="road">
-      <li><span class="no">1</span><div><b>Single-window stream</b><p>Capture → encode → TCP, playable in ffplay/mpv. The go/no-go test for latency and text sharpness.</p></div><span class="st done">built</span></li>
-      <li><span class="no">2</span><div><b>Multi-window client</b><p>One xdg_toplevel per Mac window, with windows appearing, retitling and closing live.</p></div><span class="st test">needs a real PC test</span></li>
-      <li><span class="no">3</span><div><b>Input forwarding</b><p>evdev → macOS keycodes, pointer, scroll, click counts, and raising the Mac window on focus.</p></div><span class="st test">needs a real PC test</span></li>
-      <li><span class="no">4</span><div><b>Resize sync</b><p>A Sway configure resizes the real Mac window through Accessibility, and the stream follows.</p></div><span class="st test">needs a real PC test</span></li>
-      <li><span class="no">5</span><div><b>Clipboard, popups, cursor shapes</b><p>Menus and popups are separate Mac windows. Clipboard sync comes next.</p></div><span class="st next">later</span></li>
+      <li><span class="no">1</span><div><b>Single-window stream</b><p>Capture → encode → TCP, playable in ffplay/mpv. The go/no-go test for latency and text sharpness.</p></div><span class="st done">works</span></li>
+      <li><span class="no">2</span><div><b>Multi-window client</b><p>One xdg_toplevel per Mac window, with windows appearing, retitling and closing live.</p></div><span class="st done">works</span></li>
+      <li><span class="no">3</span><div><b>Input forwarding</b><p>evdev → macOS keycodes, pointer, scroll, click counts, and raising the Mac window on focus.</p></div><span class="st done">works</span></li>
+      <li><span class="no">4</span><div><b>Resize sync</b><p>A Sway configure resizes the real Mac window through Accessibility, and the stream follows.</p></div><span class="st done">works</span></li>
+      <li><span class="no">5</span><div><b>Settings UIs</b><p>A menu-bar app on the Mac, and <code>passover setup</code>, a keyboard-driven settings screen, on the PC.</p></div><span class="st done">works</span></li>
+      <li><span class="no">6</span><div><b>Clipboard, popups, cursor shapes</b><p>Menus and popups are separate Mac windows. Clipboard sync comes next.</p></div><span class="st next">later</span></li>
     </ol>
   </section>
 
