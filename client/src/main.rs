@@ -16,7 +16,7 @@ use std::{
 use ffmpeg_next::{self as ffmpeg, ffi, format::Pixel, software::scaling};
 use serde_json::{json, Value};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
@@ -142,11 +142,15 @@ impl Decoder {
         Ok(Self { dec: ctx.decoder().video()?, scaler: None, hw: ffmpeg::frame::Video::empty(), bgr: ffmpeg::frame::Video::empty() })
     }
 
-    fn decode(&mut self, au: &[u8]) -> Result<Option<Frame>, ffmpeg::Error> {
+    /// `convert: false` still decodes (later frames reference this one) but skips the copy and color conversion.
+    fn decode(&mut self, au: &[u8], convert: bool) -> Result<Option<Frame>, ffmpeg::Error> {
         self.dec.send_packet(&ffmpeg::Packet::copy(au))?;
         let mut out = None;
         let mut f = ffmpeg::frame::Video::empty();
         while self.dec.receive_frame(&mut f).is_ok() {
+            if !convert {
+                continue;
+            }
             let src = if f.format() == Pixel::VAAPI {
                 // ponytail: GPU -> RAM -> swscale -> wl_shm copies; switch to VA-API DMA-BUF + zwp_linux_dmabuf_v1 if this is the bottleneck
                 let r = unsafe {
@@ -186,7 +190,9 @@ fn run_video(mut sock: TcpStream, id: u32, slot: Arc<Mutex<Option<Frame>>>, tx: 
         buf.extend_from_slice(&chunk[..n]);
         while let Some(end) = next_au(&buf) {
             let au: Vec<u8> = buf.drain(..end).collect();
-            match dec.decode(&au) {
+            // The UI hasn't taken the previous frame yet: don't spend CPU converting one it will never show.
+            let busy = slot.lock().unwrap().is_some();
+            match dec.decode(&au, !busy) {
                 Ok(Some(frame)) => {
                     // Keep only the newest frame: if the compositor side falls behind we drop, not queue.
                     let had = slot.lock().unwrap().replace(frame).is_some();
@@ -210,7 +216,9 @@ struct Win {
     sock: TcpStream,
     slot: Arc<Mutex<Option<Frame>>>,
     last: Option<Frame>,
-    buffer: Option<Buffer>,
+    buffers: Vec<Buffer>,
+    frame_pending: bool,
+    dirty: bool,
     size: (u32, u32),
     sent_size: (u32, u32),
     configured: bool,
@@ -266,10 +274,6 @@ impl State {
             }
             Msg::Frame(id) => {
                 if let Some(i) = self.wins.iter().position(|w| w.id == id) {
-                    let newest = self.wins[i].slot.lock().unwrap().take();
-                    if newest.is_some() {
-                        self.wins[i].last = newest;
-                    }
                     self.draw(i);
                 }
             }
@@ -325,46 +329,64 @@ impl State {
         });
 
         let size = (v["w"].as_u64().unwrap_or(800) as u32, v["h"].as_u64().unwrap_or(600) as u32);
-        self.wins.push(Win { id, window, viewport, sock, slot, last: None, buffer: None, size, sent_size: size, configured: false });
+        self.wins.push(Win { id, window, viewport, sock, slot, last: None, buffers: Vec::new(), frame_pending: false, dirty: false, size, sent_size: size, configured: false });
         eprintln!("passover: opened {app}: {title}");
         Ok(())
     }
 
+    /// Paced by frame callbacks: at most one frame in flight per window, drawn into one of two reused
+    /// buffers. If Sway falls behind we skip to the newest frame instead of queueing buffers.
     fn draw(&mut self, i: usize) {
         let win = &mut self.wins[i];
-        if !win.configured {
+        if !win.configured || win.frame_pending {
+            win.dirty = true;
             return;
         }
-        let Some(f) = &win.last else {
-            // No frame yet: map now with a 1x1 dark pixel stretched to the tile, so Sway tiles it immediately.
-            if let Ok((buffer, px)) = self.pool.create_buffer(1, 1, 4, wl_shm::Format::Xrgb8888) {
-                px[..4].copy_from_slice(&[0x17, 0x19, 0x14, 0xFF]); // the pool may hand back a padded slice
-                let surface = win.window.wl_surface();
-                win.viewport.set_destination(win.size.0 as i32, win.size.1 as i32);
-                surface.damage_buffer(0, 0, 1, 1);
-                if buffer.attach_to(surface).is_ok() {
-                    surface.commit();
+        win.dirty = false;
+        // Take the newest frame only now that Sway can show it; until then the decoder sees the slot
+        // full and skips converting frames that would be dropped.
+        let newest = win.slot.lock().unwrap().take();
+        if newest.is_some() {
+            win.last = newest;
+        }
+        // No frame yet: a 1x1 dark pixel stretched to the tile, so Sway maps and tiles the window immediately.
+        let (w, h) = win.last.as_ref().map_or((1, 1), |f| (f.w, f.h));
+        win.buffers.retain(|b| b.height() == h as i32 && b.stride() == w as i32 * 4);
+        let free = win.buffers.iter().position(|b| b.canvas(&mut self.pool).is_some());
+        let idx = match free {
+            Some(i) => i,
+            None if win.buffers.len() < 2 => match self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) {
+                Ok((b, _)) => {
+                    win.buffers.push(b);
+                    win.buffers.len() - 1
                 }
-                win.buffer = Some(buffer);
+                Err(e) => return eprintln!("passover: shm buffer: {e}"),
+            },
+            None => {
+                win.dirty = true; // both buffers still on screen; the next frame callback retries
+                return;
             }
-            return;
         };
-        let (buffer, canvas) = match self.pool.create_buffer(f.w as i32, f.h as i32, f.w as i32 * 4, wl_shm::Format::Xrgb8888) {
-            Ok(b) => b,
-            Err(e) => return eprintln!("passover: shm buffer: {e}"),
-        };
-        let row = f.w as usize * 4;
-        // The pool can round the slot up; only touch the rows we asked for.
-        for (y, dst) in canvas[..row * f.h as usize].chunks_exact_mut(row).enumerate() {
-            dst.copy_from_slice(&f.data[y * f.stride..y * f.stride + row]);
+        let buffer = &win.buffers[idx];
+        let canvas = buffer.canvas(&mut self.pool).expect("buffer checked free");
+        match &win.last {
+            Some(f) => {
+                let row = f.w as usize * 4;
+                // The pool can round the slot up; only touch the rows we asked for.
+                for (y, dst) in canvas[..row * f.h as usize].chunks_exact_mut(row).enumerate() {
+                    dst.copy_from_slice(&f.data[y * f.stride..y * f.stride + row]);
+                }
+            }
+            None => canvas[..4].copy_from_slice(&[0x17, 0x19, 0x14, 0xFF]),
         }
-        let surface = win.window.wl_surface();
+        let surface = win.window.wl_surface().clone();
         win.viewport.set_destination(win.size.0 as i32, win.size.1 as i32);
-        surface.damage_buffer(0, 0, f.w as i32, f.h as i32);
-        if buffer.attach_to(surface).is_ok() {
+        surface.damage_buffer(0, 0, w as i32, h as i32);
+        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        if buffer.attach_to(&surface).is_ok() {
             surface.commit();
+            win.frame_pending = true;
         }
-        win.buffer = Some(buffer); // keep alive until the next frame replaces it
     }
 
     fn key(&mut self, evdev: u32, down: bool, repeat: bool) {
@@ -383,7 +405,14 @@ impl State {
 impl CompositorHandler for State {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+        if let Some(i) = self.win_for(surface) {
+            self.wins[i].frame_pending = false;
+            if self.wins[i].dirty {
+                self.draw(i);
+            }
+        }
+    }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
