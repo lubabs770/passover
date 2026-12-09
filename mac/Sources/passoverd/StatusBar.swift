@@ -8,6 +8,8 @@ struct Settings: Codable {
     var bitrate: Int?        // Mbps
     var control_port: Int?
     var video_port: Int?
+    var zoom: Double?        // 0/nil = each PC uses its own setting
+    var resolution: Double?  // 0/nil = auto
 
     static var file: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/passover/config.json")
@@ -43,6 +45,9 @@ final class ServerState: ObservableObject {
     @Published var windows: [WindowRow] = []
     @Published var bitrateMbps: Double = 15
     @Published var token = ""
+    @Published var zoom = 0.0        // 0 = the PC decides
+    @Published var resolution = 0.0  // 0 = auto
+    @Published var pcScale: Double?  // reported by the connected PC; native zoom = 2 / pcScale
     // Popover-only UI flags (kept here rather than @State so the target builds without SwiftUI macros).
     @Published var revealToken = false
     @Published var confirmNewToken = false
@@ -139,6 +144,35 @@ struct SettingsView: View {
                     }
                     .frame(height: min(CGFloat(state.windows.count) * 40, 240))  // a bare ScrollView collapses to zero height
                 }
+            }
+            card("On the PC", trailing: state.zoom > 0 ? String(format: "zoom %.2f×", state.zoom) : "PC's own zoom") {
+                Slider(value: Binding(get: { state.zoom > 0 ? state.zoom : 1 }, set: { state.zoom = $0 }), in: 0.5...2.5) { editing in
+                    if !editing { server.setView(zoom: (state.zoom * 100).rounded() / 100, resolution: state.resolution) }
+                }
+                .tint(amber)
+                HStack(spacing: 6) {
+                    if let s = state.pcScale {
+                        let native = (2 / s * 100).rounded() / 100
+                        Button(String(format: "Native %.2f×", native)) { server.setView(zoom: native, resolution: state.resolution) }
+                            .controlSize(.small)
+                            .help("The Mac draws on the PC's exact pixel grid: the sharpest text")
+                    }
+                    Button("PC default") { server.setView(zoom: 0, resolution: state.resolution) }.controlSize(.small)
+                    Spacer()
+                }
+                HStack {
+                    Text("Resolution").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: Binding(get: { state.resolution }, set: { server.setView(zoom: state.zoom, resolution: $0) })) {
+                        Text("Auto").tag(0.0)
+                        Text("1×").tag(1.0)
+                        Text("1.5×").tag(1.5)
+                        Text("2×").tag(2.0)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                }
+                Text("Zoom above 1 makes Mac content bigger on the PC. Native is the sharpest. Applies live.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             card("Stream quality", trailing: "\(Int(state.bitrateMbps.rounded())) Mbps") {
                 Slider(value: $state.bitrateMbps, in: 4...40) { editing in

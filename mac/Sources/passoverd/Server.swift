@@ -100,6 +100,7 @@ final class Server {
     private(set) var bitrate: Int
     let state = ServerState()
     private var hidden: Set<CGWindowID> = []  // switched off in the menu-bar UI
+    private var view = (zoom: Settings.load().zoom ?? 0, resolution: Settings.load().resolution ?? 0)
     private var visible: [SCWindow] = []
     private var windows: [CGWindowID: Remote] = [:]
     private var seenOnce: Set<CGWindowID> = []  // new windows wait one poll, so menus and tooltips never reach Sway
@@ -166,6 +167,8 @@ final class Server {
                       live: windows[w.windowID]?.capture != nil)
         }
         state.bitrateMbps = Double(bitrate / 1_000_000)
+        state.zoom = view.zoom
+        state.resolution = view.resolution
         state.token = token
     }
 
@@ -182,6 +185,14 @@ final class Server {
             hidden.remove(id)
             seenOnce.insert(id)  // no need to debounce a window the user just switched on
         }
+        publish()
+    }
+
+    /// Zoom/resolution for every connected PC, live; 0 hands each back to the PC's own setting.
+    func setView(zoom: Double, resolution: Double) {
+        view = (zoom, resolution)
+        Settings.update { $0.zoom = zoom; $0.resolution = resolution }
+        broadcast(["t": "view", "zoom": zoom, "scale": resolution])
         publish()
     }
 
@@ -228,6 +239,8 @@ final class Server {
                     }
                     authed = true
                     controls.append(c)
+                    if let s = msg["scale"] as? Double, s > 0 { state.pcScale = s }
+                    if view.zoom > 0 || view.resolution > 0 { send(c, ["t": "view", "zoom": view.zoom, "scale": view.resolution]) }
                     publish()
                     plog("client connected: \(c.endpoint)")
                     for r in windows.values { send(c, r.json) }
