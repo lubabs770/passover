@@ -13,6 +13,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastBuffer: CVPixelBuffer?
     private var lastPTS = CMTime.zero
     private var configured = CGSize.zero
+    /// Exact output size in pixels requested by the PC (its tile's physical size), so it can draw 1:1.
+    private var target: CGSize?
+    private var refineGen = 0  // bumped by every real frame; cancels refinement in flight
     private let queue = DispatchQueue(label: "passover.capture")
 
     init(window: SCWindow, scale: CGFloat, encoder: H264Encoder) {
@@ -27,7 +30,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
-        await MainActor.run { self.stream = stream }  // stop() runs on main
+        await MainActor.run {
+            self.stream = stream  // stop() runs on main
+            // The PC may have sent its tile size while capture was still starting.
+            if target != nil { stream.updateConfiguration(makeConfig(for: configured)) { _ in } }
+        }
     }
 
     func stop() {
@@ -40,15 +47,45 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func keyframeNow() {
         queue.async { [self] in
             encoder.requestKeyframe()
-            if let lastBuffer { encoder.encode(lastBuffer, pts: lastPTS) }
+            if let lastBuffer { encoder.encode(lastBuffer, pts: now()) }
+            refine()
+        }
+    }
+
+    /// Low-latency rate control gives each frame a small fixed budget, and an idle window sends no
+    /// more frames, so text would stay at its rough first-pass quality. Re-encoding the unchanged
+    /// frame a few times lets the encoder spend those budgets sharpening it (~130 ms at 60 fps).
+    private func refine(_ left: Int = 8) {
+        refineGen += 1
+        let gen = refineGen
+        func step(_ n: Int) {
+            queue.asyncAfter(deadline: .now() + .milliseconds(16)) { [self] in
+                guard gen == refineGen, n > 0, let lastBuffer else { return }
+                encoder.encode(lastBuffer, pts: now())
+                step(n - 1)
+            }
+        }
+        step(left)
+    }
+
+    private func now() -> CMTime { CMClockGetTime(CMClockGetHostTimeClock()) }
+
+    /// The PC's tile changed size: capture at exactly that many pixels from now on.
+    func setTarget(_ px: CGSize) {
+        DispatchQueue.main.async { [self] in
+            target = px
+            stream?.updateConfiguration(makeConfig(for: configured)) { err in
+                if let err { plog("updateConfiguration: \(err)") }
+            }
         }
     }
 
     private func makeConfig(for points: CGSize) -> SCStreamConfiguration {
         let c = SCStreamConfiguration()
+        let px = target ?? CGSize(width: points.width * scale, height: points.height * scale)
         // H.264 wants even dimensions.
-        c.width = max(2, Int(points.width * scale) & ~1)
-        c.height = max(2, Int(points.height * scale) & ~1)
+        c.width = max(2, Int(px.width.rounded()) & ~1)
+        c.height = max(2, Int(px.height.rounded()) & ~1)
         c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         c.minimumFrameInterval = CMTime(value: 1, timescale: 60)
@@ -74,7 +111,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let rectDict = info[.contentRect], let rect = CGRect(dictionaryRepresentation: rectDict as! CFDictionary),
            let contentScale = info[.contentScale] as? CGFloat, contentScale > 0 {
             let points = CGSize(width: rect.width / contentScale, height: rect.height / contentScale)
-            if abs(points.width - configured.width) > 1 || abs(points.height - configured.height) > 1 {
+            // With a target from the PC the output size is fixed; the window is scaled to fit it.
+            if target == nil, abs(points.width - configured.width) > 1 || abs(points.height - configured.height) > 1 {
                 stream.updateConfiguration(makeConfig(for: points)) { err in
                     if let err { plog("updateConfiguration: \(err)") }
                 }
@@ -84,6 +122,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         lastBuffer = pb
         lastPTS = sample.presentationTimeStamp
         encoder.encode(pb, pts: lastPTS)
+        refine()
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

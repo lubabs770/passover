@@ -360,7 +360,7 @@ impl State {
         });
 
         let size = (v["w"].as_u64().unwrap_or(800) as u32, v["h"].as_u64().unwrap_or(600) as u32);
-        self.wins.push(Win { id, window, viewport, sock, slot, last: None, buffers: Vec::new(), frame_pending: false, dirty: false, size, sent_size: size, configured: false });
+        self.wins.push(Win { id, window, viewport, sock, slot, last: None, buffers: Vec::new(), frame_pending: false, dirty: false, size, sent_size: (0, 0), configured: false });
         eprintln!("passover: opened {app}: {title}");
         Ok(())
     }
@@ -467,16 +467,20 @@ impl WindowHandler for State {
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
         let Some(i) = self.wins.iter().position(|w| w.window == *window) else { return };
+        let scale = self.args.scale;
         let win = &mut self.wins[i];
         win.configured = true;
         if let (Some(w), Some(h)) = configure.new_size {
             win.size = (w.get(), h.get());
         }
         // Sway decided the size: make the real Mac window match, and the stream follows.
+        // pw/ph: the tile's size in real pixels, so the Mac captures exactly that and we draw 1:1
+        // (any resampling here, even 0.5%, visibly softens text).
         if win.size != win.sent_size {
             win.sent_size = win.size;
             let (id, (w, h)) = (win.id, win.size);
-            self.send(json!({"t": "resize", "id": id, "w": w, "h": h}));
+            let px = |v: u32| (v as f64 * scale).round() as u32;
+            self.send(json!({"t": "resize", "id": id, "w": w, "h": h, "pw": px(w), "ph": px(h)}));
         }
         self.draw(i);
     }
