@@ -68,6 +68,8 @@ struct Args {
     filter: groups::Filter,
     scale: f64,
     zoom: f64,
+    /// This PC's own choices (config/CLI); the Mac's menu bar can override them live, or hand back.
+    own: (f64, f64),
     control_port: u16,
     video_port: u16,
     token: String,
@@ -87,6 +89,7 @@ fn parse_args() -> Result<Args, String> {
         filter: groups::Filter::new(&[], &[])?,
         scale: cfg.scale,
         zoom: cfg.zoom,
+        own: (0.0, 0.0),
         control_port: cfg.control_port,
         video_port: cfg.video_port,
         token: cfg.token.clone(),
@@ -130,6 +133,7 @@ fn parse_args() -> Result<Args, String> {
     if !(0.25..=4.0).contains(&args.zoom) {
         return Err("--zoom must be between 0.25 and 4".into());
     }
+    args.own = (args.scale, args.zoom);
     eprintln!("passover: resolution {}x, zoom {}", args.scale, args.zoom);
     Ok(args)
 }
@@ -337,6 +341,17 @@ impl State {
                     eprintln!("passover: could not open window {id} ({app}): {e}");
                 }
             }
+            // Zoom/resolution set from the Mac's menu bar; 0 hands control back to this PC's settings.
+            "view" => {
+                let pick = |k: &str, own: f64| v[k].as_f64().filter(|x| *x > 0.0).unwrap_or(own);
+                self.args.zoom = pick("zoom", self.args.own.1).clamp(0.25, 4.0);
+                self.args.scale = pick("scale", self.args.own.0).clamp(0.5, 4.0);
+                eprintln!("passover: Mac set resolution {}x, zoom {}", self.args.scale, self.args.zoom);
+                for i in 0..self.wins.len() {
+                    self.wins[i].sent_size = (0, 0);
+                    self.sync_size(i);
+                }
+            }
             "title" => {
                 if let Some(w) = self.wins.iter().find(|w| w.id == id) {
                     w.window.set_title(v["title"].as_str().unwrap_or(""));
@@ -478,24 +493,31 @@ impl WindowHandler for State {
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
         let Some(i) = self.wins.iter().position(|w| w.window == *window) else { return };
-        let (scale, zoom) = (self.args.scale, self.args.zoom);
         let win = &mut self.wins[i];
         win.configured = true;
         if let (Some(w), Some(h)) = configure.new_size {
             win.size = (w.get(), h.get());
         }
-        // Sway decided the size: size the real Mac window to match (divided by zoom, so zoom > 1 makes
+        self.sync_size(i);
+        self.draw(i);
+    }
+}
+
+impl State {
+    // Sway decided the size: size the real Mac window to match (divided by zoom, so zoom > 1 makes
         // Mac content bigger here) and the stream follows. pw/ph: the tile's size in real pixels, so the
         // Mac captures exactly that and we draw 1:1 (any resampling here, even 0.5%, softens text).
         // At zoom = 2 / scale the Mac's Retina pixels land 1:1 on ours: nothing is resampled anywhere.
-        if win.size != win.sent_size {
+    fn sync_size(&mut self, i: usize) {
+        let (scale, zoom) = (self.args.scale, self.args.zoom);
+        let win = &mut self.wins[i];
+        if win.configured && win.size != win.sent_size {
             win.sent_size = win.size;
             let (id, (w, h)) = (win.id, win.size);
             let px = |v: u32| (v as f64 * scale).round() as u32;
             let pt = |v: u32| (v as f64 / zoom).round() as u32;
             self.send(json!({"t": "resize", "id": id, "w": pt(w), "h": pt(h), "pw": px(w), "ph": px(h)}));
         }
-        self.draw(i);
     }
 }
 
@@ -629,7 +651,8 @@ fn main() {
         std::process::exit(1);
     });
     ctrl.set_nodelay(true).ok();
-    writeln!(ctrl, "{}", json!({"t": "hello", "token": args.token})).expect("send hello");
+    // scale: lets the Mac's menu bar offer the native zoom (2 / scale) for this screen.
+    writeln!(ctrl, "{}", json!({"t": "hello", "token": args.token, "scale": args.scale})).expect("send hello");
 
     let conn = Connection::connect_to_env().expect("not running under a Wayland compositor");
     let (globals, queue) = registry_queue_init(&conn).expect("wayland registry");
