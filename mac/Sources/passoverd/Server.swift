@@ -84,6 +84,7 @@ final class Remote {
     let window: SCWindow
     var title: String
     var capture: WindowCapture?
+    var target: CGSize?  // pixel size the PC wants (its tile's physical size)
     let viewers = Viewers()
     init(_ w: SCWindow) { window = w; title = w.title ?? "" }
     var pid: pid_t { window.owningApplication?.processID ?? 0 }
@@ -243,6 +244,10 @@ final class Server {
         case "resize":
             let size = CGSize(width: num("w"), height: num("h"))
             if size.width >= 40, size.height >= 40, let ax = axWindow(pid: r.pid, id: r.window.windowID) { axSetSize(ax, size) }
+            if num("pw") >= 2, num("ph") >= 2 {
+                r.target = CGSize(width: num("pw"), height: num("ph"))
+                r.capture?.setTarget(r.target!)
+            }
         case "focus":
             raise(r)
         case "close":
@@ -379,6 +384,7 @@ final class Server {
                 } else {
                     let enc = H264Encoder(bitrate: bitrate) { [weak r] in r?.viewers.send($0) }
                     let cap = WindowCapture(window: r.window, scale: CGFloat(scale), encoder: enc)
+                    if let t = r.target { cap.setTarget(t) }
                     r.capture = cap
                     Task {
                         do { try await cap.start() } catch {
