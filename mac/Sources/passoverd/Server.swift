@@ -85,6 +85,7 @@ final class Remote {
     var title: String
     var capture: WindowCapture?
     var target: CGSize?  // pixel size the PC wants (its tile's physical size)
+    var scale = 1.0      // from the viewer's handshake
     let viewers = Viewers()
     init(_ w: SCWindow) { window = w; title = w.title ?? "" }
     var pid: pid_t { window.owningApplication?.processID ?? 0 }
@@ -246,6 +247,7 @@ final class Server {
             if size.width >= 40, size.height >= 40, let ax = axWindow(pid: r.pid, id: r.window.windowID) { axSetSize(ax, size) }
             if num("pw") >= 2, num("ph") >= 2 {
                 r.target = CGSize(width: num("pw"), height: num("ph"))
+                plog("window \(idNum): tile is \(Int(num("pw")))x\(Int(num("ph"))) px")
                 r.capture?.setTarget(r.target!)
             }
         case "focus":
@@ -353,6 +355,29 @@ final class Server {
 
     // MARK: video channel
 
+    /// Starts capturing a window for its viewers. If macOS interrupts the capture (it does, e.g. when
+    /// another capture session starts), it restarts a second later instead of leaving the tile frozen.
+    private func startCapture(_ r: Remote) {
+        let enc = H264Encoder(bitrate: bitrate) { [weak r] in r?.viewers.send($0) }
+        let cap = WindowCapture(window: r.window, scale: CGFloat(r.scale), encoder: enc)
+        if let t = r.target { cap.setTarget(t) }
+        r.capture = cap
+        cap.onStop = { [weak self, weak r, weak cap] in
+            self?.q.asyncAfter(deadline: .now() + 1) {
+                guard let self, let r, r.capture === cap, !r.viewers.conns.isEmpty,
+                      self.windows[r.window.windowID] === r else { return }
+                plog("restarting capture of window \(r.window.windowID)")
+                self.startCapture(r)
+            }
+        }
+        Task {
+            do { try await cap.start() } catch {
+                plog("capture \(r.window.windowID) failed: \(error.localizedDescription)")
+                for c in r.viewers.conns { c.cancel() }
+            }
+        }
+    }
+
     /// Handshake line: "<token> <window-id> <scale>\n", then raw Annex-B H.264 until either side closes.
     private func acceptVideo(_ c: NWConnection) {
         var remote: Remote?  // set once the handshake names a window
@@ -382,16 +407,8 @@ final class Server {
                 if let cap = r.capture {
                     cap.keyframeNow()
                 } else {
-                    let enc = H264Encoder(bitrate: bitrate) { [weak r] in r?.viewers.send($0) }
-                    let cap = WindowCapture(window: r.window, scale: CGFloat(scale), encoder: enc)
-                    if let t = r.target { cap.setTarget(t) }
-                    r.capture = cap
-                    Task {
-                        do { try await cap.start() } catch {
-                            plog("capture \(id) failed: \(error.localizedDescription)")
-                            c.cancel()
-                        }
-                    }
+                    r.scale = scale
+                    startCapture(r)
                 }
                 plog("viewer for window \(id) (\(r.window.owningApplication?.applicationName ?? "?"))")
             }
