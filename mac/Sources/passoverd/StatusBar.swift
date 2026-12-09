@@ -172,7 +172,7 @@ struct SettingsView: View {
                     .pickerStyle(.segmented).labelsHidden().frame(width: 190)
                 }
                 Text("Zoom above 1 makes Mac content bigger on the PC. Native is the sharpest. Applies live.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             card("Stream quality", trailing: "\(Int(state.bitrateMbps.rounded())) Mbps") {
                 Slider(value: $state.bitrateMbps, in: 4...40) { editing in

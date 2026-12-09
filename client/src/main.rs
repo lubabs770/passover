@@ -505,9 +505,9 @@ impl WindowHandler for State {
 
 impl State {
     // Sway decided the size: size the real Mac window to match (divided by zoom, so zoom > 1 makes
-        // Mac content bigger here) and the stream follows. pw/ph: the tile's size in real pixels, so the
-        // Mac captures exactly that and we draw 1:1 (any resampling here, even 0.5%, softens text).
-        // At zoom = 2 / scale the Mac's Retina pixels land 1:1 on ours: nothing is resampled anywhere.
+    // Mac content bigger here) and the stream follows. pw/ph: the tile's size in real pixels, so the
+    // Mac captures exactly that and we draw 1:1 (any resampling here, even 0.5%, softens text).
+    // At zoom = 2 / scale the Mac's Retina pixels land 1:1 on ours: nothing is resampled anywhere.
     fn sync_size(&mut self, i: usize) {
         let (scale, zoom) = (self.args.scale, self.args.zoom);
         let win = &mut self.wins[i];
