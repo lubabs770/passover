@@ -31,11 +31,12 @@ enum Field {
     Only,
     Except,
     Scale,
+    Zoom,
     ControlPort,
     VideoPort,
 }
 
-const FIELDS: [Field; 7] = [Field::Host, Field::Token, Field::Only, Field::Except, Field::Scale, Field::ControlPort, Field::VideoPort];
+const FIELDS: [Field; 8] = [Field::Host, Field::Token, Field::Only, Field::Except, Field::Scale, Field::Zoom, Field::ControlPort, Field::VideoPort];
 
 impl Field {
     fn label(self) -> &'static str {
@@ -44,7 +45,8 @@ impl Field {
             Field::Token => "Token",
             Field::Only => "Only apps",
             Field::Except => "Except apps",
-            Field::Scale => "Scale",
+            Field::Scale => "Resolution",
+            Field::Zoom => "Zoom",
             Field::ControlPort => "Control port",
             Field::VideoPort => "Video port",
         }
@@ -60,6 +62,7 @@ struct App {
     status: (String, Color),
     quit_armed: bool,
     sway_scales: Vec<String>,
+    auto_scale: Option<f64>,
 }
 
 impl App {
@@ -69,7 +72,9 @@ impl App {
             Field::Token => self.cfg.token.clone(),
             Field::Only => self.cfg.only.join(","),
             Field::Except => self.cfg.except.join(","),
+            Field::Scale if self.cfg.scale <= 0.0 => "auto".into(),
             Field::Scale => self.cfg.scale.to_string(),
+            Field::Zoom => self.cfg.zoom.to_string(),
             Field::ControlPort => self.cfg.control_port.to_string(),
             Field::VideoPort => self.cfg.video_port.to_string(),
         }
@@ -80,8 +85,19 @@ impl App {
         match f {
             _ if v.is_empty() => (match f { Field::Only => "all apps", Field::Except => "nothing (besides @system)", _ => "not set" }.into(), DIM),
             Field::Token if !self.reveal => (format!("{}…  (r to reveal)", &v[..v.len().min(6)]), PAPER),
+            Field::Scale if v == "auto" => (format!("auto ({}x from Sway)", self.effective_scale()), PAPER),
+            Field::Zoom if (self.cfg.zoom - self.native_zoom()).abs() < 0.01 => (format!("{v}  ✓ native, pixel-perfect"), TEAL),
             _ => (v, PAPER),
         }
+    }
+
+    fn effective_scale(&self) -> f64 {
+        if self.cfg.scale > 0.0 { self.cfg.scale } else { self.auto_scale.unwrap_or(1.0) }
+    }
+
+    /// Zoom at which a Retina (2x) Mac's pixels land 1:1 on this screen's pixels.
+    fn native_zoom(&self) -> f64 {
+        (2.0 / self.effective_scale() * 100.0).round() / 100.0
     }
 
     /// Validates and stores an edited value; Err keeps the editor open.
@@ -96,12 +112,21 @@ impl App {
                 groups::Filter::new(&l, &[])?; // rejects unknown @groups
                 if f == Field::Only { self.cfg.only = l } else { self.cfg.except = l }
             }
+            Field::Scale if text.trim().eq_ignore_ascii_case("auto") || text.trim().is_empty() => self.cfg.scale = 0.0,
             Field::Scale => {
-                let s: f64 = text.trim().parse().map_err(|_| "scale is a number like 1, 1.5 or 2")?;
+                let s: f64 = text.trim().parse().map_err(|_| "resolution is auto, or a number like 1, 1.5 or 2")?;
                 if !(0.5..=4.0).contains(&s) {
-                    return Err("scale must be between 0.5 and 4".into());
+                    return Err("resolution must be between 0.5 and 4".into());
                 }
                 self.cfg.scale = s;
+            }
+            Field::Zoom if text.trim().eq_ignore_ascii_case("native") => self.cfg.zoom = self.native_zoom(),
+            Field::Zoom => {
+                let z: f64 = text.trim().parse().map_err(|_| "zoom is a number like 1 or 1.33, or `native`")?;
+                if !(0.25..=4.0).contains(&z) {
+                    return Err("zoom must be between 0.25 and 4".into());
+                }
+                self.cfg.zoom = z;
             }
             Field::ControlPort => self.cfg.control_port = port(text)?,
             Field::VideoPort => self.cfg.video_port = port(text)?,
@@ -181,8 +206,18 @@ fn help(app: &App, f: Field) -> Vec<Line<'static>> {
             }
             v
         }
+        Field::Zoom => vec![
+            p("How big Mac content looks here."),
+            d(""),
+            d("1 = a Mac point is a screen point here."),
+            d("Above 1 = bigger text, less fits; below 1 = smaller."),
+            d(""),
+            Line::from(vec![Span::styled(format!("native = {}", app.native_zoom()), Style::new().fg(TEAL)), Span::styled("  (type `native`)", Style::new().fg(DIM))]),
+            d("The Mac draws at exactly your pixel grid,"),
+            d("so nothing is rescaled: the sharpest text."),
+        ],
         Field::Scale => {
-            let mut v = vec![p("Stream resolution multiplier."), d("Match your Sway output scale for crisp text."), d("")];
+            let mut v = vec![p("Stream pixels per screen point."), d("`auto` follows your Sway output scale,"), d("which is what you want almost always."), d("")];
             if app.sway_scales.is_empty() {
                 v.push(d("(swaymsg not reachable)"));
             }
@@ -273,6 +308,7 @@ pub fn run(cfg: Config) -> std::io::Result<()> {
         status: ("Edit a field with ⏎, press t to test the connection, s to save.".into(), DIM),
         quit_armed: false,
         sway_scales: sway_scales(),
+        auto_scale: crate::config::sway_output_scale(),
     };
     let mut term = ratatui::init();
     let result = (|| loop {

@@ -13,14 +13,17 @@ pub struct Config {
     pub token: String,
     pub only: Vec<String>,
     pub except: Vec<String>,
+    /// Stream resolution multiplier; 0 = auto (the Sway output's scale).
     pub scale: f64,
+    /// Mac points shown per screen point here; 2 / output scale is pixel-perfect from a Retina Mac.
+    pub zoom: f64,
     pub control_port: u16,
     pub video_port: u16,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { host: String::new(), token: String::new(), only: vec![], except: vec![], scale: 1.0, control_port: 7420, video_port: 7421 }
+        Self { host: String::new(), token: String::new(), only: vec![], except: vec![], scale: 0.0, zoom: 1.0, control_port: 7420, video_port: 7421 }
     }
 }
 
@@ -29,6 +32,13 @@ pub fn dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
     base.join("passover")
+}
+
+/// Largest scale among the active Sway outputs, if swaymsg can tell us.
+pub fn sway_output_scale() -> Option<f64> {
+    let out = std::process::Command::new("swaymsg").args(["-t", "get_outputs", "-r"]).output().ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v.as_array()?.iter().filter(|o| o["active"] == true).filter_map(|o| o["scale"].as_f64()).reduce(f64::max)
 }
 
 pub fn load() -> Result<Config, String> {
