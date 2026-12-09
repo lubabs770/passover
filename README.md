@@ -92,7 +92,13 @@ Settings live in `~/.config/passover/`: `config.toml` on the PC, `config.json` o
   | `@media` | Music, Spotify, TV, IINA, VLC, QuickTime Player |
   | `@system` | Dock, Control Center, Notification Center and other macOS chrome, hidden unless you name it |
 
-- `--scale`: set it to your Sway output's scale (`swaymsg -t get_outputs`) for pixel-exact text.
+- `--scale` (Resolution in `passover setup`): stream pixels per screen point. `auto`, the default,
+  follows your Sway output's scale.
+- `--zoom`: how big Mac content looks. `1` maps a Mac point to a screen point. **For the sharpest
+  text use the native zoom, `2 ÷ your output scale`** (1.33 on a 1.5x output, 1 on a 2x output): the
+  Retina Mac then draws at exactly your pixel grid and nothing is rescaled anywhere. At other zooms
+  the Mac's 2x rendering is resampled, which makes thin text look grainy. `passover setup` shows the
+  native value for your screen; type `native` in the Zoom field.
 - `PASSOVER_TOKEN` in the environment overrides the token file on either side.
 - `passoverd --bitrate 15` sets Mbps per active window (default 15; the menu-bar slider saves it too).
 

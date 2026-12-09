@@ -58,7 +58,7 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewporter::WpViewporter,
 };
 
-const USAGE: &str = "usage: passover [mac-host] [--only @group,App] [--except @group,App] [--scale 1|1.5|2] [--control-port 7420] [--video-port 7421]
+const USAGE: &str = "usage: passover [mac-host] [--only @group,App] [--except @group,App] [--scale auto|1.5] [--zoom 1.33] [--control-port 7420] [--video-port 7421]
        passover setup         settings editor (saves ~/.config/passover/config.toml)
        passover --groups      list app groups (@dev, @browsers, @chat, ...)
 token: $PASSOVER_TOKEN, or the first line of ~/.config/passover/token (copy it from the Mac)";
@@ -67,6 +67,7 @@ struct Args {
     host: String,
     filter: groups::Filter,
     scale: f64,
+    zoom: f64,
     control_port: u16,
     video_port: u16,
     token: String,
@@ -85,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
         host: cfg.host.clone(),
         filter: groups::Filter::new(&[], &[])?,
         scale: cfg.scale,
+        zoom: cfg.zoom,
         control_port: cfg.control_port,
         video_port: cfg.video_port,
         token: cfg.token.clone(),
@@ -100,7 +102,8 @@ fn parse_args() -> Result<Args, String> {
                 groups::print();
                 std::process::exit(0);
             }
-            "--scale" => args.scale = val()?.parse().map_err(|_| "bad --scale")?,
+            "--scale" => args.scale = match val()?.as_str() { "auto" => 0.0, v => v.parse().map_err(|_| "bad --scale")? },
+            "--zoom" => args.zoom = val()?.parse().map_err(|_| "bad --zoom")?,
             "--control-port" => args.control_port = val()?.parse().map_err(|_| "bad --control-port")?,
             "--video-port" => args.video_port = val()?.parse().map_err(|_| "bad --video-port")?,
             "-h" | "--help" => return Err(String::new()),
@@ -121,6 +124,13 @@ fn parse_args() -> Result<Args, String> {
     if args.token.is_empty() {
         return Err("no token: run `passover setup`, or set PASSOVER_TOKEN".into());
     }
+    if args.scale <= 0.0 {
+        args.scale = config::sway_output_scale().unwrap_or(1.0);
+    }
+    if !(0.25..=4.0).contains(&args.zoom) {
+        return Err("--zoom must be between 0.25 and 4".into());
+    }
+    eprintln!("passover: resolution {}x, zoom {}", args.scale, args.zoom);
     Ok(args)
 }
 
@@ -359,7 +369,8 @@ impl State {
             let _ = tx.send(Msg::VideoEnded(id));
         });
 
-        let size = (v["w"].as_u64().unwrap_or(800) as u32, v["h"].as_u64().unwrap_or(600) as u32);
+        let z = |k: &str, d: u64| (v[k].as_u64().unwrap_or(d) as f64 * self.args.zoom).round() as u32;
+        let size = (z("w", 800), z("h", 600));
         self.wins.push(Win { id, window, viewport, sock, slot, last: None, buffers: Vec::new(), frame_pending: false, dirty: false, size, sent_size: (0, 0), configured: false });
         eprintln!("passover: opened {app}: {title}");
         Ok(())
@@ -467,20 +478,22 @@ impl WindowHandler for State {
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
         let Some(i) = self.wins.iter().position(|w| w.window == *window) else { return };
-        let scale = self.args.scale;
+        let (scale, zoom) = (self.args.scale, self.args.zoom);
         let win = &mut self.wins[i];
         win.configured = true;
         if let (Some(w), Some(h)) = configure.new_size {
             win.size = (w.get(), h.get());
         }
-        // Sway decided the size: make the real Mac window match, and the stream follows.
-        // pw/ph: the tile's size in real pixels, so the Mac captures exactly that and we draw 1:1
-        // (any resampling here, even 0.5%, visibly softens text).
+        // Sway decided the size: size the real Mac window to match (divided by zoom, so zoom > 1 makes
+        // Mac content bigger here) and the stream follows. pw/ph: the tile's size in real pixels, so the
+        // Mac captures exactly that and we draw 1:1 (any resampling here, even 0.5%, softens text).
+        // At zoom = 2 / scale the Mac's Retina pixels land 1:1 on ours: nothing is resampled anywhere.
         if win.size != win.sent_size {
             win.sent_size = win.size;
             let (id, (w, h)) = (win.id, win.size);
             let px = |v: u32| (v as f64 * scale).round() as u32;
-            self.send(json!({"t": "resize", "id": id, "w": w, "h": h, "pw": px(w), "ph": px(h)}));
+            let pt = |v: u32| (v as f64 / zoom).round() as u32;
+            self.send(json!({"t": "resize", "id": id, "w": pt(w), "h": pt(h), "pw": px(w), "ph": px(h)}));
         }
         self.draw(i);
     }
