@@ -213,7 +213,7 @@ footer { padding: 40px 0 60px; border-top: 1px solid var(--line); display: flex;
       <div class="stage"><div class="ms">2–5<small>ms</small></div><h3>Encode</h3><p>Hardware H.264 High profile with low-latency rate control and no B-frames.</p><span class="where">MAC</span></div>
       <div class="stage"><div class="ms">~1<small>ms</small></div><h3>Wire</h3><p>Plain TCP with no buffering delay. One socket per window and one JSON control socket.</p><span class="where">LAN</span></div>
       <div class="stage"><div class="ms">2–5<small>ms</small></div><h3>Decode</h3><p>VA-API on the PC's iGPU, with a software fallback.</p><span class="where">PC</span></div>
-      <div class="stage"><div class="ms">8–16<small>ms</small></div><h3>Present</h3><p>wl_shm buffer and wp_viewporter, scaled to whatever size Sway picks for the tile.</p><span class="where">PC</span></div>
+      <div class="stage"><div class="ms">8–16<small>ms</small></div><h3>Present</h3><p>The Mac captures at the tile's exact pixel size, so each frame lands 1:1 with no rescaling.</p><span class="where">PC</span></div>
     </div>
     <div class="total"><span>Keystroke to pixels: <b>~25–50 ms</b> on wired Ethernet (estimate, comparable to Moonlight)</span><span>Text-heavy windows: <b>1–5 Mbps</b></span></div>
   </section>
@@ -236,13 +236,13 @@ footer { padding: 40px 0 60px; border-top: 1px solid var(--line); display: flex;
       </div>
       <div>
         <h3>On the Sway PC</h3>
-<pre><span class="p">$ </span>passover setup   <span class="c"># host, token, filters, scale; t tests it</span>
+<pre><span class="p">$ </span>passover setup   <span class="c"># host, token, filters, zoom; t tests it</span>
 <span class="p">$ </span>passover         <span class="c"># that's it from now on</span>
 <span class="c"># or override per run:</span>
 <span class="p">$ </span>passover my-mac.local --only @dev,@browsers,Slack
 <span class="p">$ </span>passover my-mac.local --except @chat,@media
-<span class="c"># match your output scale for crisp text</span>
-<span class="p">$ </span>passover my-mac.local --scale 1.5</pre>
+<span class="c"># sharpest text: zoom = 2 ÷ your output scale</span>
+<span class="p">$ </span>passover my-mac.local --zoom 1.33</pre>
       </div>
     </div>
     <div style="height:24px"></div>
@@ -287,7 +287,7 @@ bindsym $mod+b exec passover my-mac.local --only @browsers
     </div>
     <div class="notes">
       <div><h3>Spaces &amp; minimized windows</h3><p>macOS will not capture them. Keep streamed windows on one Space, or use a virtual display.</p></div>
-      <div><h3>4:2:0 chroma</h3><p>H.264 blurs colored text slightly. The default 15 Mbps keeps it sharp. 4:4:4 needs a decoder most iGPUs don't have.</p></div>
+      <div><h3>Sharp text</h3><p>A Retina Mac draws at 2x. At zoom 2 ÷ your output scale (1.33 on a 1.5x screen) the Mac draws on your exact pixel grid and nothing is rescaled. Still frames are re-encoded until crisp. H.264 still stores color at half resolution, so colored text stays slightly soft.</p></div>
       <div><h3>Trust boundary</h3><p>A shared token keeps strangers out, but the stream is not encrypted. Run it over Tailscale or WireGuard if the LAN isn't yours.</p></div>
     </div>
   </section>
